@@ -9,12 +9,15 @@
 # `dotnet dev-certs` before it builds. The csproj asks for a single-file publish; that needs an apphost,
 # so it is turned off here and the image runs `dotnet EnergyPortal.dll` instead.
 
+# Node is copied from the official image instead of installed through apt and the nodesource script,
+# which made the build depend on two package mirrors (and once failed on them).
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS node
+
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS publish
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
- && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
- && rm -rf /var/lib/apt/lists/*
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && node --version && npm --version
 
 WORKDIR /src
 COPY EnergyPortal/EnergyPortal.csproj EnergyPortal/
