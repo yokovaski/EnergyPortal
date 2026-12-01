@@ -1,0 +1,93 @@
+# Builds arm64 images of the portal and worker for the Turing Pi test cluster and pushes them to GHCR
+# as separate packages:
+#
+#   ghcr.io/yokovaski/energyportal-k8s-portal:sha-<short commit>
+#   ghcr.io/yokovaski/energyportal-k8s-worker:sha-<short commit>
+#
+# Production is not affected: it pulls ghcr.io/yokovaski/energyportal-{portal,worker}, which only
+# docker-images.yml writes. This workflow never pushes to those packages and never pushes `latest`.
+#
+# Nothing here deploys. Argo CD Image Updater in the cluster polls these packages and rolls the
+# cluster forward to the newest sha- tag (see deploy/k8s/README.md).
+name: Cluster images (arm64)
+
+on:
+  # Only commits whose tests passed are published: this runs after "Build and test" finishes on a
+  # push to master, and builds exactly the commit that was tested.
+  workflow_run:
+    workflows: ["Build and test"]
+    types: [completed]
+    branches: [master]
+  # Pull requests that touch the cluster build only check that the images still build; nothing is pushed.
+  pull_request:
+    branches: [master]
+    paths:
+      - deploy/k8s/**
+      - .github/workflows/k8s-images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: k8s-images-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: portal
+            dockerfile: deploy/k8s/portal.arm64.Dockerfile
+          - name: worker
+            dockerfile: deploy/k8s/worker.arm64.Dockerfile
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+
+      # No QEMU: every stage that runs code is pinned to the runner's own platform and cross-compiles.
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: env.PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: tag
+        run: echo "image=ghcr.io/${{ github.repository_owner }}/energyportal-k8s-${{ matrix.name }}:sha-${COMMIT::7}" >> "$GITHUB_OUTPUT"
+
+      # Image Updater picks the image with the newest `created` date. A fully cached build keeps the
+      # date of the build that filled the cache, so successive commits would tie and the choice would
+      # fall to tag order. Stamping the commit's own time makes every later commit's image newer.
+      - id: date
+        run: echo "epoch=$(git log -1 --format=%ct "$COMMIT")" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.date.outputs.epoch }}   # sets the image's `created`
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          provenance: false
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.tag.outputs.image }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.COMMIT }}
+          cache-from: type=gha,scope=k8s-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=k8s-${{ matrix.name }}

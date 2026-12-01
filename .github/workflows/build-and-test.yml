@@ -1,0 +1,49 @@
+# Builds the solution and runs the .NET and front-end tests on every pull request and every push to
+# master. The cluster image build (k8s-images.yml) only runs after this one passed on a push to master.
+name: Build and test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: build-and-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: EnergyPortal/package-lock.json
+
+      - name: Restore
+        run: dotnet restore
+
+      # The portal's Vue front end: unit tests, then the type check and Vite build into wwwroot.
+      # The build needs `dotnet` on the PATH: vite.config.ts exports a dev certificate first.
+      - name: Front end install
+        working-directory: EnergyPortal
+        run: npm ci
+      - name: Front end test
+        working-directory: EnergyPortal
+        run: npm test
+      - name: Front end build
+        working-directory: EnergyPortal
+        run: npm run build
+
+      - name: Build
+        run: dotnet build --no-restore
+      - name: Test
+        run: dotnet test --no-build --verbosity normal

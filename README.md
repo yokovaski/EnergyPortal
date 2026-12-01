@@ -15,6 +15,10 @@ via *Actions → Docker images → Run workflow*. It pushes them to the GitHub C
 The server never builds images: a build needs far more memory than the server has to spare next to the running
 apps. `docker-compose.yml` therefore only references the images.
 
+A separate workflow builds arm64 images for the Turing Pi test cluster after the tests pass, and the cluster
+deploys them by itself (https://energyportal.erwinlenting.nl, LAN only). It never touches the packages above; see
+[`deploy/k8s/README.md`](deploy/k8s/README.md).
+
 ### Deploy
 
 On the server, in the checkout:
